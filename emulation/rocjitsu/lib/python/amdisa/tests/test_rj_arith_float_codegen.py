@@ -23,21 +23,21 @@ from amdisa.codegen.execute.rj_arith_float import (
 from rj_arith_headers import public_headers
 
 # Expected architecture routing of the shared entry points. RDNA3 owns the unsuffixed
-# entries, RDNA4 the _gfx12 entries, and CDNA3 (gfx942) the _gfx942 entries; all three
-# accept bit-exact semantics. The remaining architectures must reach a suffixed loose-only
-# wrapper. These are spelled out rather than imported from the generator so that changing
-# its map fails these tests.
+# entries, RDNA4 the _gfx12 entries, CDNA3 (gfx942) the _gfx942 entries, and CDNA4
+# (gfx950) the _gfx950 entries; all four accept bit-exact semantics. The remaining
+# architectures must reach a suffixed loose-only wrapper. These are spelled out rather
+# than imported from the generator so that changing its map fails these tests.
 CONVERSION_SUFFIX = {
     'rdna3': '',
     'rdna4': '_gfx12',
-    'cdna1': '_gfx950',
-    'cdna2': '_gfx950',
+    'cdna1': '_gfx10',
+    'cdna2': '_gfx10',
     'cdna3': '_gfx942',
     'cdna4': '_gfx950',
     'cdna5': '_gfx1250',
-    'rdna1': '_gfx950',
-    'rdna2': '_gfx950',
-    'rdna3_5': '_gfx950',
+    'rdna1': '_gfx10',
+    'rdna2': '_gfx10',
+    'rdna3_5': '_gfx10',
 }
 
 # Byte and nibble conversions predate the per-architecture split: every architecture shares
@@ -897,16 +897,16 @@ def test_fp8_widen_selectors_and_pair_result(packed):
         for arch, suffix in [
             ('cdna3', 'gfx942'),
             ('cdna4', 'gfx950'),
-            ('cdna5', 'gfx950'),
+            ('cdna5', 'gfx1250'),
         ]:
-            if arch == 'cdna5' and name == 'V_CVT_F32_FP8':
-                suffix = 'gfx1250'
             for vop3 in (False, True):
                 body = gen_fp8_widen(
                     context(arch, name, ['dst'], ['src'], is_vop3=vop3)
                 )
                 assert f'rj_arith_{name.lower()}_w64_{suffix}' in body
-                assert ('inst_.clamp' in body) == (vop3 and suffix == 'gfx1250')
+                assert ('inst_.clamp' in body) == (
+                    vop3 and arch == 'cdna5' and name == 'V_CVT_F32_FP8'
+                )
                 assert ('execute_fp8_widen_sdwa' in body) == (
                     not packed and not vop3 and arch != 'cdna5'
                 )
@@ -947,6 +947,14 @@ def test_fp8_narrow_modes_and_partial_destination(stochastic):
             assert f'rj_arith_{name.lower()}_w64_{suffix}' in body
             assert 'amdgpu::vop3_opsel(inst_)' in body
             assert ('inst_.clamp' in body) == (suffix == 'gfx1250' and kind == 'FP8')
+            assert (
+                '(wf.fp_denorm_mode_f32() & 2) != (wf.fp_denorm_mode_f16_f64() & 2)'
+                in body
+            ) == (arch == 'cdna4')
+            if arch == 'cdna4':
+                assert body.index('UnsupportedOperandValue') < body.index(
+                    'execute_binary32'
+                )
         assert (
             gen_fp8_narrow(context('rdna4', name, ['dst'], ['a', 'b'], is_vop3=False))
             is None
@@ -1698,18 +1706,14 @@ def test_cdna_byte_accumulator_keeps_legacy_policy(arch):
     body = gen_bit_pack(
         context(arch, 'V_CVT_PKACCUM_U8_F32', ['d'], ['a', 'b'], is_vop3=True)
     )
+    suffix = '_gfx950' if arch == 'cdna4' else '_gfx942'
     assert 'd, a, b, d' in body
-    if arch == 'cdna3':
-        assert 'rj_arith_v_cvt_pkaccum_u8_f32_w64_gfx942' in body
-        assert 'fp_round_mode_f32' in body
-        assert 'RJ_ARITH_FP_FLUSH_INPUT_DENORMALS' in body
-        assert 'RJ_ARITH_ALU_ABS_A' in body
-        assert 'RJ_ARITH_ALU_OMOD_2' in body
-        assert 'RJ_ARITH_ALU_CLAMP' in body
-    else:
-        assert 'rj_arith_v_cvt_pkaccum_u8_f32_w64,' in body
-        assert 'fp_round_mode' not in body
-        assert 'RJ_ARITH_ALU_' not in body
+    assert f'rj_arith_v_cvt_pkaccum_u8_f32_w64{suffix}' in body
+    assert 'fp_round_mode_f32' in body
+    assert 'RJ_ARITH_FP_FLUSH_INPUT_DENORMALS' in body
+    assert 'RJ_ARITH_ALU_ABS_A' in body
+    assert 'RJ_ARITH_ALU_OMOD_2' in body
+    assert 'RJ_ARITH_ALU_CLAMP' in body
 
 
 @pytest.mark.parametrize('arch', ['cdna3', 'cdna4', 'cdna5'])
@@ -1738,17 +1742,26 @@ def test_float16_conversion_architectures_and_layouts(arch):
             if not supported:
                 assert body is None
                 continue
-            assert 'rj_arith_' + name.lower() + '_w64' in body
+            suffix = '_gfx950' if arch == 'cdna4' else ''
+            assert 'rj_arith_' + name.lower() + '_w64' + suffix in body
             assert ('RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS' in body) == (
-                arch == 'cdna5' and name == 'V_CVT_PK_F16_F32'
+                name == 'V_CVT_PK_F16_F32'
             )
+            assert ('RJ_ARITH_FP_FLUSH_INPUT_DENORMALS' in body) == (
+                arch == 'cdna4' and name in ('V_CVT_PK_BF16_F32', 'V_CVT_SR_BF16_F32')
+            )
+            assert ('float32_flags' in body) == (arch == 'cdna4' and widen)
             assert 'FP16_OVFL' in body
             assert ('execute_bf16_widen_sdwa' in body) == (
                 widen and not vop3 and arch == 'cdna4'
             )
+            if widen and not vop3 and arch == 'cdna4':
+                assert 'flags, d, a' in body
             assert ('execute_ternary32' in body) == packed_sr
             assert ('? 0xC : 0x3' in body) == (widen or single_sr)
-            assert ('inst_.abs & 1' in body) == (not widen and not packed_sr)
+            assert ('inst_.abs & 1' in body) == (
+                (widen and vop3 and arch == 'cdna4') or (not widen and not packed_sr)
+            )
             assert ('inst_.abs & 2' in body) == (
                 not widen and not packed_sr and not single_sr
             )
@@ -2123,10 +2136,16 @@ def test_cdna_ternary_selection_mapping(arch):
                 + name.lower()
                 + '_w'
                 + str(wave)
-                + ('_gfx942' if arch != 'cdna5' else '')
+                + (
+                    '_gfx950'
+                    if arch == 'cdna4'
+                    else '_gfx942' if arch == 'cdna3' else ''
+                )
             )
             assert api in body
             assert api in generated
+        if name.endswith('_F16'):
+            assert (', true, true);' in body) == (arch == 'cdna3')
         assert 'RJ_ARITH_ALU_NEG_C' in body
 
 
@@ -2170,7 +2189,9 @@ def test_cdna_half_selection_policy_mapping(arch):
                     opsel_exprs=('low', 'high'),
                 )
             )
-            suffix = '_gfx942' if arch != 'cdna5' else ''
+            suffix = (
+                '_gfx950' if arch == 'cdna4' else '_gfx942' if arch == 'cdna3' else ''
+            )
             for wave in (32, 64):
                 api = 'rj_arith_' + name.lower() + '_w' + str(wave) + suffix
                 assert api in body
@@ -2198,8 +2219,8 @@ def test_cdna_packed_ternary_selection(arch, op):
     if arch == 'cdna4' and '_NUM' in op:
         assert body is None
         return
-    for wave in (32, 64):
-        assert f'rj_arith_{name.lower()}_w{wave}' in body
+    suffix = '_gfx950' if arch == 'cdna4' else ''
+    assert_routes_to(body, f'rj_arith_{name.lower()}', suffix)
     for operand in 'ABC':
         assert f'RJ_ARITH_PK_NEG_HI_{operand}' in body
         assert f'RJ_ARITH_PK_LO_{operand}_HIGH' in body
@@ -2480,6 +2501,15 @@ def test_scaled_widen_gfx950_bindings_and_gates():
             f'execute_scaled_conversion<false, false, false, {str(pair).lower()}>'
             in body
         )
+        assert 'RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS' in body
+        expected_denorm = (
+            'fp_denorm_mode_f16_f64' if '_F16_' in name else 'fp_denorm_mode_f32'
+        )
+        other_denorm = (
+            'fp_denorm_mode_f32' if '_F16_' in name else 'fp_denorm_mode_f16_f64'
+        )
+        assert f'!(wf.{expected_denorm}() & 2)' in body
+        assert other_denorm not in body
         assert (
             'uint64_t(inst_.op_sel & 3) << 16' in body
             if '_PK_' not in name or name.endswith('_FP4')
@@ -2518,6 +2548,14 @@ def test_scaled_fp6_widen_bindings_and_gates():
         assert 'rj_arith_' + name.lower() + '_w64_gfx950' in body
         assert 'rj_arith_' + name.lower() + '_w64_gfx950' in generated
         assert 'execute_wide_scaled_widen' in body
+        expected_denorm = (
+            'fp_denorm_mode_f16_f64' if '_F16_' in name else 'fp_denorm_mode_f32'
+        )
+        other_denorm = (
+            'fp_denorm_mode_f32' if '_F16_' in name else 'fp_denorm_mode_f16_f64'
+        )
+        assert f'!(wf.{expected_denorm}() & 2)' in body
+        assert other_denorm not in body
         assert 'source_base, b, ' + ('32' if '_F32_' in name else '16') in body
         assert 'inst_.op_sel' not in body and 'inst_.neg' not in body
         assert body.count('resolved_vgpr_offset') == 2
@@ -2600,10 +2638,20 @@ def test_scaled_narrow_gfx950_bindings_and_gates():
         assert 'rj_arith_' + name.lower() + '_w64_gfx950' in generated
         ternary = len(sources) == 3
         pair_a = fp4 and stochastic and f32
+        special_policy = f', false, true, {str(stochastic).lower()}' if fp4 else ''
         assert (
-            f'execute_scaled_conversion<true, {str(ternary).lower()}, {str(pair_a).lower()}>'
+            f'execute_scaled_conversion<true, {str(ternary).lower()}, {str(pair_a).lower()}{special_policy}>'
             in body
         )
+        assert 'RJ_ARITH_FP_FLUSH_INPUT_DENORMALS' in body
+        expected_denorm = (
+            'fp_denorm_mode_f16_f64' if name.endswith('_F16') else 'fp_denorm_mode_f32'
+        )
+        other_denorm = (
+            'fp_denorm_mode_f32' if name.endswith('_F16') else 'fp_denorm_mode_f16_f64'
+        )
+        assert f'!(wf.{expected_denorm}() & 1)' in body
+        assert other_denorm not in body
         source_bytes = '0x3' if stochastic and not f32 and not fp4 else '0xF'
         assert f'{source_bytes}, destination_bytes' in body
         assert (
@@ -2643,6 +2691,14 @@ def test_scaled_fp6_narrow_bindings_and_gates():
             context('cdna4', name, ['d'], sources, is_vop3=True)
         )
         assert f'execute_wide_scaled_narrow<{str(ternary).lower()}>' in body
+        expected_denorm = (
+            'fp_denorm_mode_f16_f64' if name.endswith('_F16') else 'fp_denorm_mode_f32'
+        )
+        other_denorm = (
+            'fp_denorm_mode_f32' if name.endswith('_F16') else 'fp_denorm_mode_f16_f64'
+        )
+        assert f'!(wf.{expected_denorm}() & 1)' in body
+        assert other_denorm not in body
         assert 'rj_arith_' + name.lower() + '_w64_gfx950' in generated
         assert 'resolved_vgpr_offset' in body
         for arch in ('rdna3', 'rdna4', 'cdna3', 'cdna5'):

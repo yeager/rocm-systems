@@ -52,12 +52,12 @@ have no FP-status output and are excluded from these denominators.
 FP64 ADD/MUL/FMA, TRUNC/CEIL/RNDNE/FLOOR, FRACT, FREXP_MANT and FREXP_EXP, the FP16/FP32
 FRACT forms, the FP16/FP32/FP64 and normalized/packed/byte conversions, PACK_B32_F16 and
 VINTERP accept mode 2 on RDNA3 and RDNA4 since the gfx1100 and gfx1201 captures match their
-single numeric model; Compatibility resolves to mode 2 for them. The CDNA3 (`_gfx942`) FP64
-ADD/MUL/FMA/FMAC and TRUNC/CEIL/RNDNE/FLOOR/FRACT/FREXP_MANT, conversion (excluding SDWA F16
-prescaling), PACK_B32_F16 and unmodified CVT_PKACCUM_U8_F32 entry points likewise accept mode 2
-and resolve Compatibility to mode 2 against MI300X captures. The CDNA4 (`_gfx950`), gfx1250
-(`_gfx1250`) and RDNA2 (`_gfx10`) entry points of the shared conversion, PACK and FP64 kernels
-stay loose-only until their captures are reviewed per instruction.
+single numeric model; Compatibility resolves to mode 2 for them. The CDNA3 (`_gfx942`) and CDNA4
+(`_gfx950`) FP64 ADD/MUL/FMA/FMAC and TRUNC/CEIL/RNDNE/FLOOR/FRACT/FREXP_MANT, conversion
+(excluding SDWA F16 prescaling), PACK_B32_F16 and unmodified CVT_PKACCUM_U8_F32 entry points
+likewise accept mode 2 and resolve Compatibility to mode 2 against MI300X and MI350X captures.
+The gfx1250 (`_gfx1250`) and older/RDNA (`_gfx10`) entry points of the shared conversion, PACK and
+FP64 kernels stay loose-only until their captures are reviewed per instruction.
 
 FP16 ADD/SUB/SUBREV/MUL, MULLIT and the RDNA4 V_S_EXP_F16/V_S_LOG_F16 carry their hardware
 rules (first-source NaN priority, FP16 rounding before OMOD, the RDNA3 signaling-NaN and OMOD
@@ -79,6 +79,15 @@ gfx1250 FP32 ADD/SUB/SUBREV use their `_gfx1250` entry points with no
 Compatibility FP causes. MUL retains inherited input-denormal/range reporting
 without adding gfx12 INVALID causes; OMOD retains its legacy cause suppression.
 Both explicit strict modes remain unqualified for these operations.
+
+gfx950 unscaled OCP FP8/BF8 widening (`v_cvt_{f32,pk_f32}_{fp8,bf8}_gfx950`),
+narrowing (`v_cvt_{pk,sr}_{fp8,bf8}_f32_gfx950`), and BF16/FP16 conversion
+(`v_cvt_f32_bf16_gfx950`, `v_cvt_{pk,sr}_{bf16,f16}_f32_gfx950`) entry points
+are calibrated against MI350X hardware captures and accept mode 2; gfx950
+signed-byte dense MFMA and sparse SMFMAC entry points saturate signed
+accumulation per hardware pass under `RJ_ARITH_FP16_OVFL` and ignore
+`CBSZ`/`ABID`/`BLGP` on single-batch dense forms while unsuffixed shared forms
+preserve gfx942 behavior.
 
 ### Matrix instructions
 
@@ -102,20 +111,37 @@ Comparison and register-routing instructions also use rj-arith. Other families
 are migrating independently; an entry point's header documents its supported
 semantics and controls.
 
+### Scaled low-precision conversions
+
+All 49 CDNA4 (`_gfx950`) `V_CVT_SCALEF32_*` instructions (short and wide `PK32`
+widening from FP8/BF8/FP6/BF6/FP4 to F32/F16/BF16, plus short and wide
+`PK`/`2XPK16`/`PK32`/`SR` narrowing to FP8/BF8/FP6/BF6/FP4) are calibrated
+against MI350X hardware captures across scalar, AVX2 and AVX-512-v4, accept
+explicit strict modes (no FP status output; Compatibility resolves to mode 2),
+and honor guest denormal flushing (`FP_FLUSH_OUTPUT_DENORMALS` on widening and
+`FP_FLUSH_INPUT_DENORMALS` on narrowing). The gfx1250 (`_gfx1250`) E8M0 scaled
+`PK8`/`PK16` entry points remain loose-only.
+
 ### Floating-point selection
 
 CDNA3/4 legacy MIN/MAX and MIN3/MAX3/MED3 support FP16/FP32, with binary
-FP64 MIN/MAX as well. gfx950 also has propagating FP32 MINIMUM3/MAXIMUM3.
-gfx1250 supports numeric and propagating binary/ternary selection, including
-packed FP16 forms. Loose and Compatibility retain their respective numerical
-and output-control policies, with scalar, AVX2 and AVX-512 paths.
+FP64 MIN/MAX as well: CDNA3 (`_gfx942`) uses second-NaN priority and equates
+signed zeros in MED3's largest-source match, while CDNA4 (`_gfx950`) uses
+first-NaN priority on F16/packed-F16 MIN/MAX and F16/F32 MIN3/MAX3/MED3 and
+orders `-0.0 < +0.0` in MED3, calibrated against MI350X captures. gfx950 also
+has propagating FP32 MINIMUM3/MAXIMUM3 and MI350X-calibrated packed FP16
+MINIMUM3/MAXIMUM3 (`_gfx950`, preserving quieted first-NaN payloads and
+selected denormals). gfx1250 supports numeric and propagating binary/ternary
+selection, including packed FP16 forms. Loose and Compatibility retain their
+respective numerical and output-control policies, with scalar, AVX2 and AVX-512
+paths.
 
 Gfx1250 binary FP32 selection uses `_gfx1250` entry points to preserve its
 numeric-only Compatibility policy separately from gfx12's reporting policy.
 FP-status reporting is not implemented for these CDNA selection entry points, so
 explicit mode 3 stops execution. Mode 2 also rejects effective OMOD scaling on
 gfx950 propagating FP32 ternary selection. Selected NaN inputs are also rejected
-for gfx950/gfx1250 packed FP16 MINIMUM3/MAXIMUM3 and gfx1250 packed FP16
+for gfx1250 packed FP16 MINIMUM3/MAXIMUM3 and gfx1250 packed FP16
 MINIMUM/MAXIMUM, pending target qualification. Rejection leaves
 the destination unchanged; Compatibility continues to support these cases.
 
